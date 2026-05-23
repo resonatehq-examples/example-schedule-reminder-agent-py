@@ -159,5 +159,4 @@ def schedule_reminder(ctx, question, max_steps=5):
         print(m)
 
 if __name__ == "__main__":
-    handle = schedule_reminder.run("remindme.1", "First thing tomorrow morning, remind me to check out Resonate")
-    result = handle.result()
+    result = schedule_reminder.run("remindme.1", "First thing tomorrow morning, remind me to check out Resonate")
