@@ -123,9 +123,8 @@ The core interaction between GPT and the tools happens inside a Resonate functio
 
 #### Agent Loop
 
-```
-@resonate.register
-def schedule_reminder(ctx, question, max_steps=5):
+```python
+async def schedule_reminder(ctx: Context, question: str, max_steps: int = 5) -> None:
 
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
@@ -135,7 +134,7 @@ def schedule_reminder(ctx, question, max_steps=5):
     for step in range(max_steps):
 
         # Prompt the LLM
-        message = yield ctx.lfc(prompt, messages)
+        message = await ctx.run(prompt, messages)
         message = ChatCompletionMessage.model_validate(message)
 
         messages.append(message)
@@ -157,7 +156,7 @@ def schedule_reminder(ctx, question, max_steps=5):
                     case _:
                         handler = None
 
-                result = yield ctx.lfc(handler, tool_args)
+                result = await ctx.run(handler, tool_args)
 
                 messages.append({"role": "tool", "tool_call_id": tool_call.id, "content": result})
         else:
@@ -170,9 +169,9 @@ Besides LLM, the highlight of this system is Resonate’s durable execution mode
 
 When the assistant calls:
 
-```
-def schedule(ctx, args):
-  yield ctx.sleep(...)
+```python
+async def schedule(ctx: Context, args: dict) -> str:
+    await ctx.sleep(seconds_until(args["timestamp"]))
 ```
 
 Resonate
@@ -209,12 +208,11 @@ export OPENAI_API_KEY="sk-..."
 #### 4. Run the Agent
 
 ```
-python reminder_assistant.py
+python schedule-reminder.py
 ```
 
 To test the agent, modify the prompt at the bottom of the file:
 
-```
-handle = schedule_reminder.run("remindme.1", "Remind me tomorrow at 8am to check out Resonate")
-result = handle.result()
+```python
+result = await r.run("remindme.1", schedule_reminder, "Remind me tomorrow at 8am to check out Resonate").result()
 ```
