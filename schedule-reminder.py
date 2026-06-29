@@ -1,14 +1,21 @@
+from __future__ import annotations
+
 # Python
-import datetime, json, os
+import asyncio
+import datetime
+import json
+import os
+from typing import TYPE_CHECKING
+
 # Open AI
-from openai import OpenAI
+from openai import AsyncOpenAI
 from openai.types.chat import ChatCompletionMessage
+
 # Resonate HQ
-from resonate import Resonate
+from resonate.resonate import Resonate
 
-resonate = Resonate()
-
-aiclient = OpenAI(api_key=os.environ["OPENAI_API_KEY"])
+if TYPE_CHECKING:
+    from resonate.context import Context
 
 # --- Tool Definitions ---
 TOOLS = [
@@ -60,8 +67,10 @@ TOOLS = [
     }
 ]
 
-def prompt(ctx, messages):
-    response = aiclient.chat.completions.create(
+
+async def prompt(ctx: Context, messages: list) -> dict:
+    aiclient = ctx.get_dependency(AsyncOpenAI)
+    response = await aiclient.chat.completions.create(
         model="gpt-4-1106-preview",
         messages=messages,
         tools=TOOLS,
@@ -69,19 +78,23 @@ def prompt(ctx, messages):
     )
     return response.choices[0].message.to_dict()
 
+
 # --- Tool Handlers ---
-def schedule(ctx, args):
-    print("Scheduling reminder:", args["timestamp"])
-    #yield ctx.sleep(seconds_until(args["timestamp"]))
-    yield ctx.sleep(10)
+async def schedule(ctx: Context, args: dict) -> str:
+    print("Scheduling reminder:", args["timestamp"], flush=True)
+    #await ctx.sleep(seconds_until(args["timestamp"]))
+    await ctx.sleep(10)
     return "The current time is {}".format(args["timestamp"])
 
-def reminder(ctx, args):
-    print("Sending reminder:", args["message"])
+
+async def reminder(ctx: Context, args: dict) -> str:
+    print("Sending reminder:", args["message"], flush=True)
     return "The reminder has been sent successfully"
 
-def current_time(ctx, args):
+
+async def current_time(ctx: Context, args: dict) -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
 
 # --- Helper Function ---
 def seconds_until(timestamp: str) -> int:
@@ -93,6 +106,7 @@ def seconds_until(timestamp: str) -> int:
     delta = future_time - now
     # Return total seconds (can be negative if timestamp is in the past)
     return int(delta.total_seconds())
+
 
 SYSTEM_PROMPT = """
 
@@ -116,8 +130,8 @@ You are part of a durable system that can wait hours, days, or weeks and still c
 
 """
 
-@resonate.register
-def schedule_reminder(ctx, question, max_steps=5):
+
+async def schedule_reminder(ctx: Context, question: str, max_steps: int = 5) -> None:
 
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
@@ -127,7 +141,7 @@ def schedule_reminder(ctx, question, max_steps=5):
     for step in range(max_steps):
 
         # Prompt the LLM
-        message = yield ctx.lfc(prompt, messages)
+        message = await ctx.run(prompt, messages)
         message = ChatCompletionMessage.model_validate(message)
 
         messages.append(message)
@@ -149,14 +163,35 @@ def schedule_reminder(ctx, question, max_steps=5):
                     case _:
                         handler = None
 
-                result = yield ctx.lfc(handler, tool_args)
+                result = await ctx.run(handler, tool_args)
 
                 messages.append({"role": "tool", "tool_call_id": tool_call.id, "content": result})
         else:
             break
 
     for m in messages:
-        print(m)
+        print(m, flush=True)
+
+
+async def main() -> None:
+    aiclient = AsyncOpenAI(
+        api_key=os.environ.get("OPENAI_API_KEY"),
+        base_url=os.environ.get("OPENAI_BASE_URL"),
+    )
+
+    r = Resonate(url=os.environ.get("RESONATE_URL", "http://localhost:8001"))
+    r.with_dependency(aiclient)
+    r.register(schedule_reminder)
+    r.register(prompt)
+    r.register(schedule)
+    r.register(reminder)
+    r.register(current_time)
+
+    try:
+        result = await r.run("remindme.1", schedule_reminder, "First thing tomorrow morning, remind me to check out Resonate").result()
+    finally:
+        await r.stop()
+
 
 if __name__ == "__main__":
-    result = schedule_reminder.run("remindme.1", "First thing tomorrow morning, remind me to check out Resonate")
+    asyncio.run(main())
