@@ -82,8 +82,8 @@ async def prompt(ctx: Context, messages: list) -> dict:
 # --- Tool Handlers ---
 async def schedule(ctx: Context, args: dict) -> str:
     print("Scheduling reminder:", args["timestamp"], flush=True)
-    #await ctx.sleep(seconds_until(args["timestamp"]))
-    await ctx.sleep(10)
+    #await ctx.sleep(datetime.timedelta(seconds=seconds_until(args["timestamp"])))
+    await ctx.sleep(datetime.timedelta(seconds=10))
     return "The current time is {}".format(args["timestamp"])
 
 
