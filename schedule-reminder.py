@@ -17,6 +17,18 @@ from resonate.resonate import Resonate
 if TYPE_CHECKING:
     from resonate.context import Context
 
+# How far into the future this assistant is allowed to schedule.
+#
+# A durable promise's timeout is a hard horizon: when it is reached the
+# execution is timed out wherever it happens to be. A child execution is also
+# clamped to its parent's horizon, so a nested sleep can never outlive the
+# invocation that started it.
+#
+# The top-level default is one day. A reminder for "tomorrow morning" sits right
+# at that edge, and anything further out is cut short — so the horizon is set
+# explicitly, both on the top-level run and on the tool call that sleeps.
+REMINDER_HORIZON = datetime.timedelta(days=30)
+
 # --- Tool Definitions ---
 TOOLS = [
     {
@@ -81,10 +93,15 @@ async def prompt(ctx: Context, messages: list) -> dict:
 
 # --- Tool Handlers ---
 async def schedule(ctx: Context, args: dict) -> str:
-    print("Scheduling reminder:", args["timestamp"], flush=True)
-    #await ctx.sleep(datetime.timedelta(seconds=seconds_until(args["timestamp"])))
-    await ctx.sleep(datetime.timedelta(seconds=10))
-    return "The current time is {}".format(args["timestamp"])
+    timestamp = args["timestamp"]
+    print("Scheduling reminder:", timestamp, flush=True)
+
+    # Sleep until the requested time. A timestamp already in the past yields a
+    # negative delta, which would be a backwards sleep -- fall through instead.
+    delay = max(seconds_until(timestamp), 0)
+    await ctx.sleep(datetime.timedelta(seconds=delay))
+
+    return "The current time is {}".format(timestamp)
 
 
 async def reminder(ctx: Context, args: dict) -> str:
@@ -140,14 +157,15 @@ async def schedule_reminder(ctx: Context, question: str, max_steps: int = 5) -> 
 
     for step in range(max_steps):
 
-        # Prompt the LLM
+        # Prompt the LLM. The transcript is kept as plain dicts so it stays
+        # serializable when it is passed back into the next durable step.
         message = await ctx.run(prompt, messages)
-        message = ChatCompletionMessage.model_validate(message)
-
         messages.append(message)
 
-        if message.tool_calls:
-            for tool_call in message.tool_calls:
+        parsed = ChatCompletionMessage.model_validate(message)
+
+        if parsed.tool_calls:
+            for tool_call in parsed.tool_calls:
                 tool_name = tool_call.function.name
                 tool_args = json.loads(tool_call.function.arguments)
 
@@ -163,7 +181,14 @@ async def schedule_reminder(ctx: Context, question: str, max_steps: int = 5) -> 
                     case _:
                         handler = None
 
-                result = await ctx.run(handler, tool_args)
+                if handler is None:
+                    result = f"Unknown tool: {tool_name}"
+                else:
+                    # 'schedule' suspends until the reminder is due, so it needs a
+                    # horizon wide enough to cover the wait. The others return
+                    # immediately and inherit the default.
+                    call = ctx.options(timeout=REMINDER_HORIZON) if handler is schedule else ctx
+                    result = await call.run(handler, tool_args)
 
                 messages.append({"role": "tool", "tool_call_id": tool_call.id, "content": result})
         else:
@@ -188,7 +213,14 @@ async def main() -> None:
     r.register(current_time)
 
     try:
-        result = await r.run("remindme.1", schedule_reminder, "First thing tomorrow morning, remind me to check out Resonate").result()
+        # The top-level timeout bounds the whole conversation, including the
+        # durable sleep. Without it the run defaults to a one-day horizon and a
+        # reminder set beyond that is cut short.
+        await r.options(timeout=REMINDER_HORIZON).run(
+            "remindme.1",
+            schedule_reminder,
+            "First thing tomorrow morning, remind me to check out Resonate",
+        ).result()
     finally:
         await r.stop()
 
