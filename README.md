@@ -135,12 +135,12 @@ async def schedule_reminder(ctx: Context, question: str, max_steps: int = 5) -> 
 
         # Prompt the LLM
         message = await ctx.run(prompt, messages)
-        message = ChatCompletionMessage.model_validate(message)
-
         messages.append(message)
 
-        if message.tool_calls:
-            for tool_call in message.tool_calls:
+        parsed = ChatCompletionMessage.model_validate(message)
+
+        if parsed.tool_calls:
+            for tool_call in parsed.tool_calls:
                 tool_name = tool_call.function.name
                 tool_args = json.loads(tool_call.function.arguments)
 
@@ -156,7 +156,10 @@ async def schedule_reminder(ctx: Context, question: str, max_steps: int = 5) -> 
                     case _:
                         handler = None
 
-                result = await ctx.run(handler, tool_args)
+                # 'schedule' suspends until the reminder is due, so it needs a
+                # horizon wide enough to cover the wait.
+                call = ctx.options(timeout=REMINDER_HORIZON) if handler is schedule else ctx
+                result = await call.run(handler, tool_args)
 
                 messages.append({"role": "tool", "tool_call_id": tool_call.id, "content": result})
         else:
@@ -171,7 +174,8 @@ When the assistant calls:
 
 ```python
 async def schedule(ctx: Context, args: dict) -> str:
-    await ctx.sleep(seconds_until(args["timestamp"]))
+    delay = max(seconds_until(args["timestamp"]), 0)
+    await ctx.sleep(datetime.timedelta(seconds=delay))
 ```
 
 Resonate
@@ -182,6 +186,34 @@ Resonate
 
 **A procedural programming model on top of an event driven execution model. No databases, no queues, no timers, no polling—just functions and promises**
 
+#### How long the assistant is allowed to wait
+
+A durable promise's timeout is a hard horizon, not a hint: when it is reached
+the execution is timed out wherever it happens to be. A child execution is
+additionally clamped to its parent's horizon, so a nested sleep can never
+outlive the invocation that started it.
+
+The top-level default is **one day**. A reminder for "tomorrow morning" sits
+right at that edge, and anything further out is silently cut short — the sleep
+is clamped, the promise times out before the reminder is due, and it never
+fires.
+
+So the horizon is set explicitly in two places, and both are required:
+
+```python
+REMINDER_HORIZON = datetime.timedelta(days=30)
+
+# on the tool call that sleeps
+call = ctx.options(timeout=REMINDER_HORIZON) if handler is schedule else ctx
+
+# and on the top-level run
+await r.options(timeout=REMINDER_HORIZON).run("remindme.1", schedule_reminder, ...)
+```
+
+Raising only one of the two does nothing: the top-level bound clamps the child,
+and a generous child bound is still capped by a one-day parent. Set
+`REMINDER_HORIZON` to the furthest out you ever want a reminder scheduled.
+
 ### Installation & Usage
 
 This project uses uv, a popular Python package manager and virtual environment tool.
@@ -189,8 +221,8 @@ This project uses uv, a popular Python package manager and virtual environment t
 #### 1. Clone the repository
 
 ```
-git clone https://github.com/resonatehq/reminder-assistant.git
-cd reminder-assistant
+git clone https://github.com/resonatehq-examples/example-schedule-reminder-agent-py.git
+cd example-schedule-reminder-agent-py
 ```
 
 #### 2. Setup environment
@@ -208,11 +240,15 @@ export OPENAI_API_KEY="sk-..."
 #### 4. Run the Agent
 
 ```
-python schedule-reminder.py
+uv run schedule-reminder.py
 ```
 
 To test the agent, modify the prompt at the bottom of the file:
 
 ```python
-result = await r.run("remindme.1", schedule_reminder, "Remind me tomorrow at 8am to check out Resonate").result()
+await r.options(timeout=REMINDER_HORIZON).run(
+    "remindme.1",
+    schedule_reminder,
+    "Remind me tomorrow at 8am to check out Resonate",
+).result()
 ```
